@@ -9,6 +9,7 @@ from homeassistant.const import ATTR_CONFIG_ENTRY_ID
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 import homeassistant.helpers.config_validation as cv
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
@@ -40,6 +41,20 @@ SERVICE_TAKE_PHOTO_SCHEMA = vol.Schema(
         vol.Optional("save_path"): cv.string,
         vol.Optional("autofocus", default=True): cv.boolean,
         vol.Optional("delete_from_camera", default=False): cv.boolean,
+    }
+)
+
+# Deleting every image cannot be undone, so the call demands the literal word
+# "DELETE" rather than a boolean: a stray `true` from a template is easy to
+# produce by accident, the exact string is not. There is deliberately no
+# button entity, so nothing on a dashboard can wipe the card with one tap.
+SERVICE_DELETE_ALL_IMAGES = "delete_all_images"
+CONFIRM_DELETE_ALL_IMAGES = "DELETE"
+
+SERVICE_DELETE_ALL_IMAGES_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
+        vol.Required("confirm"): cv.string,
     }
 )
 
@@ -86,6 +101,28 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         SERVICE_TAKE_PHOTO,
         handle_take_photo,
         schema=SERVICE_TAKE_PHOTO_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    async def handle_delete_all_images(call: ServiceCall) -> dict:
+        # Compared exactly - no trim, no case folding. ServiceValidationError
+        # so HA answers 400 with the reason, not 500 and a traceback.
+        got = call.data["confirm"]
+        if got != CONFIRM_DELETE_ALL_IMAGES:
+            raise ServiceValidationError(
+                f"{SERVICE_DELETE_ALL_IMAGES} is destructive and was not confirmed: "
+                f'pass confirm: "{CONFIRM_DELETE_ALL_IMAGES}" to proceed (got {got!r})'
+            )
+        entry = _resolve_entry(hass, call.data.get(ATTR_CONFIG_ENTRY_ID))
+        coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+        return await coordinator.async_delete_all_contents()
+
+    # Admin only: a non-admin user must not be able to wipe the card.
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_DELETE_ALL_IMAGES,
+        handle_delete_all_images,
+        schema=SERVICE_DELETE_ALL_IMAGES_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
     )
     return True

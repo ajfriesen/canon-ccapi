@@ -103,6 +103,43 @@ Raises `HomeAssistantError` on any failure — it never returns an error result 
 so callers that must survive a flaky camera should set `continue_on_error: true`
 and check that `path` is non-empty.
 
+### `canon_ccapi.delete_all_images`
+
+Permanently deletes every photo and video on the camera's card(s). Admin only.
+Returns `{"deleted": <file count>, "directories": [...]}`.
+
+| Field | Default | Notes |
+|---|---|---|
+| `config_entry_id` | the only camera | Required when more than one camera is set up. |
+| `confirm` | — | Must be exactly `DELETE`; anything else is refused without touching the card. |
+
+There is deliberately no button for this, so nothing on a dashboard can wipe
+the card with one tap.
+
+Admin only applies to people calling it directly: automations run without a
+user, so a scheduled cleanup works. For example, wipe the card every night:
+
+```yaml
+automation:
+  - alias: Clean Canon SD card nightly
+    triggers:
+      - trigger: time
+        at: "03:00:00"
+    actions:
+      - action: canon_ccapi.delete_all_images
+        data:
+          confirm: DELETE
+        response_variable: cleanup
+        continue_on_error: true  # camera off or asleep: try again tomorrow
+      - action: logbook.log
+        data:
+          name: Canon
+          message: "Deleted {{ cleanup.deleted if cleanup is defined else 'no' }} files from the SD card"
+```
+
+It deletes everything, including photos taken on the camera itself that were
+never downloaded through `take_photo`.
+
 ## Development
 
 The `justfile` deploys the working tree straight onto a running Home Assistant

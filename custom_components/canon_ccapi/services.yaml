@@ -29,3 +29,24 @@ take_photo:
       default: false
       selector:
         boolean:
+
+delete_all_images:
+  name: Delete All Images
+  description: >-
+    Permanently delete every photo and video on the camera's card. Deletes each
+    DCIM directory in one request, so it is fast regardless of file count.
+    Cannot be undone. Admin only.
+  fields:
+    config_entry_id:
+      name: Camera
+      description: The camera to wipe. May be left out when only one camera is set up.
+      selector:
+        config_entry:
+          integration: canon_ccapi
+    confirm:
+      name: Confirm
+      description: Type DELETE to confirm. Anything else aborts without touching the card.
+      required: true
+      example: "DELETE"
+      selector:
+        text:
