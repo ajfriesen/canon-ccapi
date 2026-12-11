@@ -4,10 +4,12 @@ import os
 
 import aiohttp
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.const import ATTR_CONFIG_ENTRY_ID
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 import homeassistant.helpers.config_validation as cv
+from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     CCAPI_BASE,
@@ -30,8 +32,11 @@ def _t() -> float:
 
 SERVICE_TAKE_PHOTO = "take_photo"
 
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
 SERVICE_TAKE_PHOTO_SCHEMA = vol.Schema(
     {
+        vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
         vol.Optional("save_path"): cv.string,
         vol.Optional("autofocus", default=True): cv.boolean,
         vol.Optional("delete_from_camera", default=False): cv.boolean,
@@ -49,19 +54,11 @@ PLATFORMS = [
 ]
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    hass.data.setdefault(DOMAIN, {})
-
-    host = entry.data[CONF_HOST]
-    port = entry.data[CONF_PORT]
-
-    coordinator = CcapiCoordinator(hass, host, port, entry.entry_id)
-    await coordinator.async_config_entry_first_refresh()
-
-    hass.data[DOMAIN][entry.entry_id] = {"coordinator": coordinator}
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the take_photo action once, for every camera entry."""
 
     async def handle_take_photo(call: ServiceCall) -> dict:
+        entry = _resolve_entry(hass, call.data.get(ATTR_CONFIG_ENTRY_ID))
         save_path = call.data.get(
             "save_path",
             os.path.join(hass.config.media_dirs.get("local", "media/local"), DEFAULT_SAVE_PATH),
@@ -70,10 +67,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         delete_from_camera = call.data.get("delete_from_camera", False)
 
         try:
-            result = await _do_take_photo(
-                hass, host, port, save_path, autofocus, delete_from_camera
+            return await _do_take_photo(
+                hass,
+                entry.data[CONF_HOST],
+                entry.data[CONF_PORT],
+                save_path,
+                autofocus,
+                delete_from_camera,
             )
-            return result
         except HomeAssistantError:
             raise
         except Exception as exc:
@@ -87,15 +88,51 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         schema=SERVICE_TAKE_PHOTO_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
     )
+    return True
 
+
+def _resolve_entry(hass: HomeAssistant, entry_id: str | None) -> ConfigEntry:
+    """Pick the camera a take_photo call targets.
+
+    config_entry_id may be left out only while a single camera is loaded, so
+    automations written before the field existed keep working.
+    """
+    if entry_id is None:
+        loaded = hass.config_entries.async_loaded_entries(DOMAIN)
+        if len(loaded) != 1:
+            raise ServiceValidationError(
+                "Several Canon cameras are set up: pass config_entry_id to pick one."
+                if loaded
+                else "No Canon camera is loaded."
+            )
+        return loaded[0]
+
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if entry is None or entry.domain != DOMAIN:
+        raise ServiceValidationError(f"Unknown Canon camera entry: {entry_id}")
+    if entry.state is not ConfigEntryState.LOADED:
+        raise ServiceValidationError(f"Canon camera '{entry.title}' is not loaded.")
+    return entry
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    hass.data.setdefault(DOMAIN, {})
+
+    coordinator = CcapiCoordinator(
+        hass, entry.data[CONF_HOST], entry.data[CONF_PORT], entry.entry_id
+    )
+    await coordinator.async_config_entry_first_refresh()
+
+    hass.data[DOMAIN][entry.entry_id] = {"coordinator": coordinator}
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    hass.services.async_remove(DOMAIN, SERVICE_TAKE_PHOTO)
-    hass.data[DOMAIN].pop(entry.entry_id)
-    return True
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        hass.data[DOMAIN].pop(entry.entry_id)
+    return unloaded
 
 
 def _write_file(path: str, data: bytes) -> None:
@@ -110,7 +147,15 @@ async def _do_take_photo(
     save_path: str,
     autofocus: bool,
     delete_from_camera: bool,
-) -> None:
+) -> dict:
+    # take_photo is callable by any user, not only admins: never write outside
+    # the directories HA allows (media dirs, /config/www, allowlist_external_dirs).
+    if not await hass.async_add_executor_job(hass.config.is_allowed_path, save_path):
+        raise HomeAssistantError(
+            f"Saving to '{save_path}' is not allowed. Use a media folder or add "
+            "the directory to allowlist_external_dirs."
+        )
+
     try:
         await hass.async_add_executor_job(
             lambda: os.makedirs(save_path, exist_ok=True)

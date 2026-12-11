@@ -2,10 +2,19 @@ take_photo:
   name: Take Photo
   description: Trigger the camera shutter and save the image to a local folder.
   fields:
+    config_entry_id:
+      name: Camera
+      description: The camera to shoot with. May be left out when only one camera is set up.
+      selector:
+        config_entry:
+          integration: canon_ccapi
     save_path:
       name: Save Path
-      description: Absolute path to save folder. Defaults to config/www/canon_photos.
-      example: "/config/www/canon_photos"
+      description: >-
+        Absolute path to the save folder. It must be inside a media folder or a
+        directory in allowlist_external_dirs. Defaults to canon_photos in the
+        local media folder.
+      example: "/media/canon_photos"
       selector:
         text:
     autofocus:

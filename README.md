@@ -92,6 +92,13 @@ them when a camera surprises you.
 
 Triggers the shutter and downloads the image. Returns `{"path": ..., "filename": ...}`.
 
+| Field | Default | Notes |
+|---|---|---|
+| `config_entry_id` | the only camera | Required when more than one camera is set up. |
+| `save_path` | `<local media folder>/canon_photos` | Must be inside a media folder or a directory in [`allowlist_external_dirs`](https://www.home-assistant.io/integrations/homeassistant/#allowlist_external_dirs); anything else is refused. Avoid `/config/www`: files there are served without authentication at `/local/`. |
+| `autofocus` | `true` | |
+| `delete_from_camera` | `false` | Delete from the SD card after a successful download. |
+
 Raises `HomeAssistantError` on any failure — it never returns an error result —
 so callers that must survive a flaky camera should set `continue_on_error: true`
 and check that `path` is non-empty.
